@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.3](https://github.com/ChosunUniv2026Capstone/PresenceService/compare/v0.3.2...v0.3.3) (2026-05-17)
+
+
+### Bug Fixes
+
+* **presence:** fail closed on registry outages ([8756c47](https://github.com/ChosunUniv2026Capstone/PresenceService/commit/8756c470c8e1c787b1d2e54cf3d312d98d096a9c))
+
 ## [0.3.2](https://github.com/ChosunUniv2026Capstone/PresenceService/compare/v0.3.1...v0.3.2) (2026-05-16)
 
 
