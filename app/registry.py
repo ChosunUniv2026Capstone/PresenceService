@@ -7,6 +7,10 @@ from typing import Any
 import httpx
 
 
+class RegistryUnavailableError(RuntimeError):
+    """Raised when the canonical backend AP registry cannot be read."""
+
+
 @dataclass(frozen=True)
 class RegistryInterface:
     interface_id: str
@@ -49,13 +53,34 @@ class BackendRegistryClient:
         self.internal_token = internal_token
         self.timeout_seconds = timeout_seconds
 
+    @staticmethod
+    def _error_code(response: httpx.Response) -> str | None:
+        try:
+            payload = response.json()
+        except ValueError:
+            return None
+        if isinstance(payload, dict):
+            if isinstance(payload.get("detail"), dict):
+                return payload["detail"].get("code")
+            if isinstance(payload.get("error"), dict):
+                return payload["error"].get("code")
+            return payload.get("code")
+        return None
+
     def fetch_registry(self) -> RegistrySnapshot:
-        response = httpx.get(
-            f"{self.base_url}/api/internal/presence/ap-registry",
-            headers={"X-Internal-Token": self.internal_token},
-            timeout=self.timeout_seconds,
-        )
-        response.raise_for_status()
+        try:
+            response = httpx.get(
+                f"{self.base_url}/api/internal/presence/ap-registry",
+                headers={"X-Internal-Token": self.internal_token},
+                timeout=self.timeout_seconds,
+            )
+            response.raise_for_status()
+        except httpx.RequestError as exc:
+            raise RegistryUnavailableError("COLLECTOR_REGISTRY_UNAVAILABLE") from exc
+        except httpx.HTTPStatusError as exc:
+            if self._error_code(exc.response) == "COLLECTOR_REGISTRY_UNAVAILABLE":
+                raise RegistryUnavailableError("COLLECTOR_REGISTRY_UNAVAILABLE") from exc
+            raise
         return parse_registry(response.json())
 
 

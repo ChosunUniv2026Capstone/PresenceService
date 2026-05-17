@@ -23,7 +23,7 @@ from app.models import (
     StationObservation,
     normalize_mac,
 )
-from app.registry import BackendRegistryClient, RegistrySnapshot
+from app.registry import BackendRegistryClient, RegistrySnapshot, RegistryUnavailableError
 
 
 @dataclass
@@ -37,22 +37,41 @@ class PresenceService:
     collector_timestamp_window_seconds: int = 60
     ap_token_hash_secret: str = "smart-class-dev-ap-token-pepper"
     registry_cache_ttl_seconds: int = 5
+    registry_max_stale_seconds: int = 60
 
 
     def _hash_ap_token(self, token: str) -> str:
         return hashlib.sha256(f"{self.ap_token_hash_secret}:{token}".encode("utf-8")).hexdigest()
 
-    def _registry(self) -> RegistrySnapshot | None:
+    def _registry(self, *, allow_stale: bool = False) -> RegistrySnapshot | None:
         if self.registry_client is None:
             return None
         now = datetime.now(UTC)
         cached = getattr(self, "_registry_cache", None)
         expires_at = getattr(self, "_registry_cache_expires_at", None)
+        loaded_at = getattr(self, "_registry_cache_loaded_at", None)
+        retry_after = getattr(self, "_registry_retry_after", None)
         if cached is not None and expires_at is not None and now < expires_at:
             return cached
-        fresh = self.registry_client.fetch_registry()
+        if retry_after is not None and now < retry_after:
+            if allow_stale and cached is not None and loaded_at is not None:
+                stale_age = (now - loaded_at).total_seconds()
+                if stale_age <= self.registry_max_stale_seconds:
+                    return cached
+            raise RegistryUnavailableError("COLLECTOR_REGISTRY_UNAVAILABLE")
+        try:
+            fresh = self.registry_client.fetch_registry()
+        except RegistryUnavailableError:
+            self._registry_retry_after = now + timedelta(seconds=self.registry_cache_ttl_seconds)
+            if cached is not None and loaded_at is not None:
+                stale_age = (now - loaded_at).total_seconds()
+                if allow_stale and stale_age <= self.registry_max_stale_seconds:
+                    return cached
+            raise
         self._registry_cache = fresh
+        self._registry_cache_loaded_at = now
         self._registry_cache_expires_at = now + timedelta(seconds=self.registry_cache_ttl_seconds)
+        self._registry_retry_after = None
         return fresh
 
     @staticmethod
@@ -137,8 +156,13 @@ class PresenceService:
             observedAt=request.observed_at,
         )
 
-    def _collector_snapshot_for_classroom(self, classroom_id: str) -> tuple[ClassroomSnapshot | None, bool] | None:
-        registry = self._registry()
+    def _collector_snapshot_for_classroom(
+        self,
+        classroom_id: str,
+        *,
+        allow_stale_registry: bool = False,
+    ) -> tuple[ClassroomSnapshot | None, bool] | None:
+        registry = self._registry(allow_stale=allow_stale_registry)
         if registry is None:
             return None
         mappings = registry.classroom_mappings(classroom_id)
@@ -206,7 +230,7 @@ class PresenceService:
 
 
     def collector_health(self) -> dict:
-        registry = self._registry()
+        registry = self._registry(allow_stale=True)
         if registry is None:
             return {"accessPoints": []}
         access_points = []
@@ -259,7 +283,7 @@ class PresenceService:
             raise ValueError("ADMIN_SNAPSHOT_SOURCE_INVALID")
 
         if source != "demo":
-            collector_snapshot = self._collector_snapshot_for_classroom(classroom_id)
+            collector_snapshot = self._collector_snapshot_for_classroom(classroom_id, allow_stale_registry=True)
             if collector_snapshot is not None:
                 snapshot, cache_hit = collector_snapshot
                 if snapshot is None:

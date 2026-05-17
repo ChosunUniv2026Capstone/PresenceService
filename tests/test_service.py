@@ -2,14 +2,14 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from fastapi.testclient import TestClient
 
 from app.dummy_openwrt import DummySnapshotProvider
 from app.main import create_app
 from app.models import ClassroomNetworkThreshold, CollectorSnapshotRequest, DummyOverlayMutationRequest, EligibilityRequest
-from app.registry import StaticRegistryClient
+from app.registry import RegistryUnavailableError, StaticRegistryClient
 from app.service import PresenceService
 
 
@@ -75,6 +75,18 @@ class InMemoryCache:
 
     def ping(self) -> bool:
         return True
+
+
+class FlakyRegistryClient:
+    def __init__(self, payload: dict | None = None) -> None:
+        self.payload = payload
+        self.calls = 0
+
+    def fetch_registry(self):
+        self.calls += 1
+        if self.payload is None:
+            raise RegistryUnavailableError("COLLECTOR_REGISTRY_UNAVAILABLE")
+        return StaticRegistryClient(self.payload).fetch_registry()
 
 
 def make_service() -> tuple[PresenceService, InMemoryCache]:
@@ -466,3 +478,186 @@ def test_classroom_eligibility_returns_ap_offline_when_zero_online_aps() -> None
     response = service.evaluate_eligibility(eligibility_request("52:54:00:12:34:56"))
     assert response.eligible is False
     assert response.reason_code == "AP_OFFLINE"
+
+
+def test_registry_timeout_does_not_use_stale_registry_for_eligibility() -> None:
+    service, cache = make_service()
+    service.registry_cache_ttl_seconds = 5
+    service.registry_max_stale_seconds = 60
+    payload = {
+        "accessPoints": [
+            {
+                "collectorApId": "openwrt-a",
+                "status": "active",
+                "tokenHash": "hash",
+                "tokenVersion": 1,
+                "interfaces": [
+                    {
+                        "interfaceId": "phy0-ap0",
+                        "classroomId": "B101",
+                        "classroomNetworkApId": "phy0-ap0",
+                        "ssid": "CU-B101-5G-1",
+                    }
+                ],
+            }
+        ]
+    }
+    service.registry_client = FlakyRegistryClient(payload)
+    assert service.evaluate_eligibility(eligibility_request("52:54:00:12:34:56")).reason_code == "AP_OFFLINE"
+    cache.collector_snapshots["openwrt-a"] = {
+        "collectorApId": "openwrt-a",
+        "observedAt": datetime.now(UTC).isoformat(),
+        "interfaces": [
+            {
+                "interfaceId": "phy0-ap0",
+                "classroomId": "B101",
+                "apId": "phy0-ap0",
+                "ssid": "CU-B101-5G-1",
+                "stations": [{"mac": "52:54:00:12:34:56", "signalDbm": -44}],
+            }
+        ],
+    }
+
+    service.registry_client = FlakyRegistryClient()
+    service._registry_cache_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+
+    try:
+        service.evaluate_eligibility(eligibility_request("52:54:00:12:34:56"))
+    except RegistryUnavailableError as exc:
+        assert str(exc) == "COLLECTOR_REGISTRY_UNAVAILABLE"
+    else:
+        raise AssertionError("expected registry unavailable instead of stale eligibility")
+
+    assert service.registry_client.calls == 1
+
+
+def test_registry_timeout_uses_stale_registry_for_read_only_health() -> None:
+    service, _ = make_service()
+    service.registry_client = FlakyRegistryClient({
+        "accessPoints": [
+            {
+                "collectorApId": "openwrt-a",
+                "status": "active",
+                "tokenHash": "hash",
+                "tokenVersion": 1,
+                "interfaces": [
+                    {
+                        "interfaceId": "phy0-ap0",
+                        "classroomId": "B101",
+                        "classroomNetworkApId": "phy0-ap0",
+                        "ssid": "CU-B101-5G-1",
+                    }
+                ],
+            }
+        ]
+    })
+    assert service.collector_health()["accessPoints"][0]["collectorApId"] == "openwrt-a"
+    service.registry_client = FlakyRegistryClient()
+    service._registry_cache_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+
+    health = service.collector_health()
+
+    assert health["accessPoints"][0]["collectorApId"] == "openwrt-a"
+    assert health["accessPoints"][0]["online"] is False
+
+    try:
+        service.evaluate_eligibility(eligibility_request("52:54:00:12:34:56"))
+    except RegistryUnavailableError as exc:
+        assert str(exc) == "COLLECTOR_REGISTRY_UNAVAILABLE"
+    else:
+        raise AssertionError("expected strict eligibility to ignore read-only stale registry")
+
+
+def test_registry_timeout_does_not_use_stale_registry_for_collector_auth() -> None:
+    service, cache = make_service()
+    token = "good"
+    service.ap_token_hash_secret = "test-pepper"
+    service.registry_client = FlakyRegistryClient({
+        "accessPoints": [
+            {
+                "collectorApId": "openwrt-a",
+                "status": "active",
+                "tokenHash": service._hash_ap_token(token),
+                "tokenVersion": 1,
+                "interfaces": [
+                    {
+                        "interfaceId": "phy0-ap0",
+                        "classroomId": "B101",
+                        "classroomNetworkApId": "phy0-ap0",
+                        "ssid": "CU-B101-5G-1",
+                    }
+                ],
+            }
+        ]
+    })
+    service._registry()
+    service.registry_client = FlakyRegistryClient()
+    service._registry_cache_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+    request = CollectorSnapshotRequest(
+        collectorApId="openwrt-a",
+        observedAt=datetime.now(UTC).isoformat(),
+        interfaces=[{"interfaceId": "phy0-ap0", "stations": []}],
+    )
+
+    try:
+        service.ingest_collector_snapshot(
+            collector_ap_id="openwrt-a",
+            authorization=f"Bearer {token}",
+            request=request,
+            nonce="n1",
+            timestamp_header=datetime.now(UTC).isoformat(),
+        )
+    except RegistryUnavailableError as exc:
+        assert str(exc) == "COLLECTOR_REGISTRY_UNAVAILABLE"
+    else:
+        raise AssertionError("expected registry unavailable instead of stale collector auth")
+
+    assert cache.collector_snapshots == {}
+
+
+def test_registry_timeout_after_max_stale_window_fails_closed() -> None:
+    service, _ = make_service()
+    service.registry_max_stale_seconds = 60
+    service.registry_client = FlakyRegistryClient({
+        "accessPoints": [
+            {
+                "collectorApId": "openwrt-a",
+                "status": "active",
+                "tokenHash": "hash",
+                "tokenVersion": 1,
+                "interfaces": [
+                    {
+                        "interfaceId": "phy0-ap0",
+                        "classroomId": "B101",
+                        "classroomNetworkApId": "phy0-ap0",
+                        "ssid": "CU-B101-5G-1",
+                    }
+                ],
+            }
+        ]
+    })
+    service._registry()
+    service.registry_client = FlakyRegistryClient()
+    service._registry_cache_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+    service._registry_cache_loaded_at = datetime.now(UTC) - timedelta(seconds=61)
+
+    try:
+        service.evaluate_eligibility(eligibility_request("52:54:00:12:34:56"))
+    except RegistryUnavailableError as exc:
+        assert str(exc) == "COLLECTOR_REGISTRY_UNAVAILABLE"
+    else:
+        raise AssertionError("expected registry unavailable after stale window")
+
+
+def test_eligibility_endpoint_returns_structured_503_when_registry_unavailable(monkeypatch) -> None:
+    service, _ = make_service()
+    service.registry_client = FlakyRegistryClient()
+    client = make_client(service, monkeypatch)
+
+    response = client.post(
+        "/eligibility/check",
+        json=eligibility_request("52:54:00:12:34:56").model_dump(mode="json", by_alias=True),
+    )
+
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "COLLECTOR_REGISTRY_UNAVAILABLE"

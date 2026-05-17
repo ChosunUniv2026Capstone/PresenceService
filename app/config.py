@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     collector_offline_after_seconds: int = Field(default=10, alias="COLLECTOR_OFFLINE_AFTER_SECONDS")
     collector_timestamp_window_seconds: int = Field(default=60, alias="COLLECTOR_TIMESTAMP_WINDOW_SECONDS")
     registry_cache_ttl_seconds: int = Field(default=5, alias="REGISTRY_CACHE_TTL_SECONDS")
+    registry_max_stale_seconds: int = Field(default=60, alias="REGISTRY_MAX_STALE_SECONDS")
     backend_service_url: str = Field(default="http://backend:8000", alias="BACKEND_SERVICE_URL")
     presence_internal_token: str = Field(default="smart-class-dev-internal-token", alias="PRESENCE_INTERNAL_TOKEN")
     ap_token_hash_secret: str = Field(default="smart-class-dev-ap-token-pepper", alias="AP_TOKEN_HASH_SECRET")
