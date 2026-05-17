@@ -19,13 +19,19 @@ from app.models import (
     HealthResponse,
     SnapshotEnvelope,
 )
-from app.registry import BackendRegistryClient
+from app.registry import BackendRegistryClient, RegistryUnavailableError
 from app.service import PresenceService
 
 
 def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(title=settings.app_name)
+
+    def registry_unavailable(exc: RegistryUnavailableError) -> HTTPException:
+        return HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"code": str(exc), "message": "collector registry unavailable"},
+        )
 
     @app.get("/health", response_model=HealthResponse)
     def health() -> HealthResponse:
@@ -52,8 +58,8 @@ def create_app() -> FastAPI:
         service = get_presence_service()
         try:
             return service.collector_health()
-        except RuntimeError as exc:
-            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail={"code": str(exc), "message": "collector registry unavailable"}) from exc
+        except RegistryUnavailableError as exc:
+            raise registry_unavailable(exc) from exc
 
     @app.post("/collector/aps/{collector_ap_id}/snapshot", response_model=CollectorIngestResponse)
     def ingest_collector_snapshot(
@@ -74,8 +80,8 @@ def create_app() -> FastAPI:
             )
         except PermissionError as exc:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail={"code": str(exc), "message": "collector authentication failed"}) from exc
-        except RuntimeError as exc:
-            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail={"code": str(exc), "message": "collector registry unavailable"}) from exc
+        except RegistryUnavailableError as exc:
+            raise registry_unavailable(exc) from exc
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail={"code": str(exc), "message": "collector snapshot rejected"}) from exc
 
@@ -84,6 +90,8 @@ def create_app() -> FastAPI:
         service = get_presence_service()
         try:
             return service.evaluate_eligibility(EligibilityRequest.model_validate(payload))
+        except RegistryUnavailableError as exc:
+            raise registry_unavailable(exc) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except LookupError as exc:
@@ -94,6 +102,8 @@ def create_app() -> FastAPI:
         service = get_presence_service()
         try:
             return service.get_admin_snapshot(classroom_id, force_refresh=refresh, source=source)
+        except RegistryUnavailableError as exc:
+            raise registry_unavailable(exc) from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="CLASSROOM_NOT_MAPPED") from exc
         except ValueError as exc:
@@ -141,6 +151,7 @@ def get_presence_service() -> PresenceService:
         collector_timestamp_window_seconds=settings.collector_timestamp_window_seconds,
         ap_token_hash_secret=settings.ap_token_hash_secret,
         registry_cache_ttl_seconds=settings.registry_cache_ttl_seconds,
+        registry_max_stale_seconds=settings.registry_max_stale_seconds,
     )
 
 
