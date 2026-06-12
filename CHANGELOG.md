@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.4](https://github.com/ChosunUniv2026Capstone/PresenceService/compare/v0.3.3...v0.3.4) (2026-06-13)
+
+
+### Features
+
+* **presence:** allow demo source for eligibility checks
+
 ## [0.3.3](https://github.com/ChosunUniv2026Capstone/PresenceService/compare/v0.3.2...v0.3.3) (2026-05-17)
 
 
