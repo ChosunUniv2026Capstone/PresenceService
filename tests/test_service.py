@@ -443,6 +443,40 @@ def test_admin_demo_snapshot_bypasses_collector_snapshot() -> None:
     assert snapshot.snapshot.aps[0].source_command == "iw dev phy0-ap0 station dump"
 
 
+def test_demo_eligibility_source_bypasses_offline_collector_mapping() -> None:
+    service, _ = make_service()
+    service.registry_client = StaticRegistryClient({
+        "accessPoints": [
+            {
+                "collectorApId": "openwrt-a",
+                "status": "active",
+                "tokenHash": "hash",
+                "tokenVersion": 1,
+                "interfaces": [
+                    {
+                        "interfaceId": "phy0-ap0",
+                        "classroomId": "B101",
+                        "classroomNetworkApId": "phy0-ap0",
+                        "ssid": "CU-B101-5G-1",
+                    }
+                ],
+            }
+        ]
+    })
+    request = EligibilityRequest.model_validate(
+        {
+            **eligibility_request("52:54:00:12:34:56").model_dump(mode="json", by_alias=True),
+            "source": "demo",
+        }
+    )
+
+    response = service.evaluate_eligibility(request)
+
+    assert response.eligible is True
+    assert response.reason_code == "OK"
+    assert response.evidence.matched_ap_ids == ["phy3-ap0"]
+
+
 def test_admin_snapshot_force_refresh_evicts_dummy_classroom_cache() -> None:
     service, cache = make_service()
 

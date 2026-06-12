@@ -16,6 +16,11 @@ class Purpose(StrEnum):
     EXAM = "exam"
 
 
+class SnapshotSource(StrEnum):
+    AUTO = "auto"
+    DEMO = "demo"
+
+
 class RegisteredDevice(BaseModel):
     device_id: str | None = Field(default=None, alias="deviceId")
     label: str | None = None
@@ -99,6 +104,7 @@ class EligibilityRequest(BaseModel):
     course_id: str | None = Field(default=None, alias="courseId")
     classroom_id: str = Field(alias="classroomId")
     purpose: Purpose
+    source: SnapshotSource = SnapshotSource.AUTO
     classroom_networks: list[ClassroomNetworkThreshold] = Field(default_factory=list, alias="classroomNetworks")
     registered_devices: list[RegisteredDevice] = Field(default_factory=list, alias="registeredDevices")
 

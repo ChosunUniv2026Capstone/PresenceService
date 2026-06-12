@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 import hashlib
 from time import sleep
+from typing import assert_never
 
 from app.cache import SnapshotCache
 from app.dummy_openwrt import DummySnapshotProvider
@@ -20,6 +21,7 @@ from app.models import (
     EligibilityEvidence,
     EligibilityRequest,
     EligibilityResponse,
+    SnapshotSource,
     StationObservation,
     normalize_mac,
 )
@@ -549,16 +551,25 @@ class PresenceService:
         if not request.registered_devices:
             raise ValueError("DEVICE_NOT_REGISTERED")
 
-        collector_snapshot = self._collector_snapshot_for_classroom(request.classroom_id)
-        if collector_snapshot is not None:
-            snapshot, cache_hit = collector_snapshot
-            if snapshot is None:
-                return self._ap_offline_response(request)
-        else:
-            try:
-                snapshot, cache_hit = self.get_or_refresh_snapshot(request.classroom_id)
-            except KeyError as exc:
-                raise LookupError("CLASSROOM_NOT_MAPPED") from exc
+        match request.source:
+            case SnapshotSource.AUTO:
+                collector_snapshot = self._collector_snapshot_for_classroom(request.classroom_id)
+                if collector_snapshot is not None:
+                    snapshot, cache_hit = collector_snapshot
+                    if snapshot is None:
+                        return self._ap_offline_response(request)
+                else:
+                    try:
+                        snapshot, cache_hit = self.get_or_refresh_snapshot(request.classroom_id)
+                    except KeyError as exc:
+                        raise LookupError("CLASSROOM_NOT_MAPPED") from exc
+            case SnapshotSource.DEMO:
+                try:
+                    snapshot, cache_hit = self.get_or_refresh_snapshot(request.classroom_id)
+                except KeyError as exc:
+                    raise LookupError("CLASSROOM_NOT_MAPPED") from exc
+            case _ as unreachable:
+                assert_never(unreachable)
 
         matched_station: StationObservation | None = None
         matched_ap_ids: list[str] = []
